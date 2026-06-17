@@ -2,57 +2,48 @@ import logging
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from src.utils import parse_json_safe
+import config
 
 logger = logging.getLogger("MedicalRAG.Router")
 
-CLINICAL_BYPASS_TRIGGERS = frozenset([
-    "write", "poem", "joke", "recipe", "song", "story",
-    "code", "script", "translate", "calculate", "essay",
-])
-
-ROUTER_PROMPT = """You are a strictly clinical AI routing gateway.
-Analyze the user query and the chat history. Output a strict JSON object.
-
-Rules for "track":
-1. CHITCHAT: Pure greetings (hi, hello).
-2. OUT_OF_SCOPE: Non-medical requests.
-3. MEDICAL: Any health, disease, symptom, or drug query.
-
-Rules for "resolved_query":
-Copy the user's exact query, but replace ANY pronouns (it, they, he) with the specific medical nouns they refer to from the chat history.
-Do not summarize or delete details.
-
-Output Schema:
-{{
-  "track": "MEDICAL" | "CHITCHAT" | "OUT_OF_SCOPE",
-  "resolved_query": "<resolved string>"
-}}
-
-=== HISTORY ===
-{history}
-
-=== QUERY ===
-{query}
-"""
 
 class MedicalRouter:
     def __init__(self):
-        # We use a fast, cheap model for routing
-        self.llm = ChatGroq(model="llama-3.1-8b-instant", temperature=0.0)
-        self.prompt = ChatPromptTemplate.from_template(ROUTER_PROMPT)
+        # FIX: Uses dedicated ROUTER_MODEL (fast, lightweight) instead of GENERATOR_MODEL.
+        # This provides model isolation, independent rate-limit quota, and faster classification.
+        self.llm = ChatGroq(
+            model=config.ROUTER_MODEL,
+            temperature=0.0,
+            model_kwargs={"response_format": {"type": "json_object"}}
+        )
 
-    async def route_query(self, query: str, history_text: str) -> dict:
-        # Security Guardrail Check
-        if any(t in query.lower() for t in CLINICAL_BYPASS_TRIGGERS):
-            logger.warning("Bypass trigger detected. Forcing OUT_OF_SCOPE.")
-            return {"track": "OUT_OF_SCOPE", "resolved_query": query}
+        self.prompt = ChatPromptTemplate.from_messages([
+            ("system", config.ROUTER_SYSTEM_POLICY),
+            ("human", "=== HISTORY ===\n{history}\n\n=== USER QUERY ===\n{query}")
+        ])
 
-        # Format prompt and invoke asynchronously
-        messages = self.prompt.format_messages(history=history_text, query=query)
-        raw_response = await self.llm.ainvoke(messages)
+    def route_query(self, user_query: str, history_context: str) -> dict:
+        """
+        Executes the routing and semantic sanitization policy.
+        Returns a dict with 'track' and 'sanitized_query' keys.
+        Falls back to OUT_OF_SCOPE on any failure (fail-secure posture).
+        """
+        logger.info(f"[Router] Analyzing input: '{user_query[:80]}'")
 
-        fallback = {"track": "MEDICAL", "resolved_query": query}
-        parsed_route = parse_json_safe(raw_response.content, fallback)
+        # Fail-secure fallback: default to OUT_OF_SCOPE on any LLM or parse failure
+        fallback = {"track": "OUT_OF_SCOPE", "sanitized_query": ""}
 
-        logger.info(f"Routed to {parsed_route.get('track')} | Query: {parsed_route.get('resolved_query')}")
-        return parsed_route
+        try:
+            messages = self.prompt.format_messages(history=history_context, query=user_query)
+            raw_response = self.llm.invoke(messages)
+            result = parse_json_safe(raw_response.content, fallback)
+
+            logger.info(
+                f"[Router] Decision -> Track: {result.get('track')} | "
+                f"Clean Query: '{result.get('sanitized_query', '')[:80]}'"
+            )
+            return result
+
+        except Exception as exc:
+            logger.error(f"[Router] Exception during routing: {exc}", exc_info=True)
+            return fallback

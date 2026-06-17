@@ -109,15 +109,13 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
     df_production.to_csv(output_path, index=False, encoding='utf-8')
 
     print("\n" + "="*50)
-    print("🎉 PREPROCESSING LAYER MASTERED SUCCESFULLY!")
     print(f"• Input Baseline Rows:  {initial_row_count}")
     print(f"• Output Chunk Points:  {len(df_production)}")
     print(f"• Production Asset Saved: '{output_path}'")
     print("="*50 + "\n")
 
 if __name__ == "__main__":
-    # Configure production path entries
-    INPUT_FILE = '../data/MedQuAD_csv/all_questions_answers.csv'
-    OUTPUT_FILE = "../data/processed/chunked_medical_qna.csv"
+    INPUT_FILE = '../data/all_questions_answers.csv'
+    OUTPUT_FILE = "../data/chunked_medical_qna.csv"
 
     run_preprocessing_pipeline(INPUT_FILE, OUTPUT_FILE)

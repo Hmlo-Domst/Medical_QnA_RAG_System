@@ -88,7 +88,7 @@ def run_database_ingestion(processed_csv_path: str, collection_name: str = "medi
     print("="*50 + "\n")
 
 if __name__ == "__main__":
-    PROCESSED_DATA_FILE = "../data/processed/chunked_medical_qna.csv"
+    PROCESSED_DATA_FILE = "../data/chunked_medical_qna.csv"
     TARGET_COLLECTION = "medical_qna"
 
     run_database_ingestion(PROCESSED_DATA_FILE, TARGET_COLLECTION)
