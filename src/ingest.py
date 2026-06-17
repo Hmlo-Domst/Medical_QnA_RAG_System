@@ -2,6 +2,7 @@ import os
 import pandas as pd
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
+import config
 
 def run_database_ingestion(processed_csv_path: str, collection_name: str = "medical_qna"):
     """
@@ -13,6 +14,8 @@ def run_database_ingestion(processed_csv_path: str, collection_name: str = "medi
 
     qdrant_url = os.getenv("QDRANT_URL")
     qdrant_api_key = os.getenv("QDRANT_API_KEY")
+    # Safeguard against accidental production database wipes
+    force_reindex = os.getenv("QDRANT_FORCE_REINDEX", "false").lower() == "true"
 
     if not qdrant_url or not qdrant_api_key:
         raise ValueError("Missing QDRANT_URL or QDRANT_API_KEY in your .env file. Please check your setup.")
@@ -25,21 +28,24 @@ def run_database_ingestion(processed_csv_path: str, collection_name: str = "medi
     )
 
     # 2. Configure Qdrant's Internal FastEmbed Machine Learning Model
-    embedding_model_name = "BAAI/bge-small-en-v1.5"
-    print(f"Configuring Qdrant Inference Engine to use model: '{embedding_model_name}'")
-    client.set_model(embedding_model_name)
+    print(f"Configuring Qdrant Inference Engine to use model: '{config.EMBEDDING_MODEL}'")
+    client.set_model(config.EMBEDDING_MODEL)
 
-    # 3. Handle Collection Schema Initialization
     print(f"Checking if collection '{collection_name}' exists...")
     collections_response = client.get_collections()
     existing_collections = [col.name for col in collections_response.collections]
 
     if collection_name in existing_collections:
-        print(f"Found existing mismatched collection '{collection_name}'. Dropping it to reset configuration schema...")
-        client.delete_collection(collection_name=collection_name)
+        if not force_reindex:
+            print(f"Collection '{collection_name}' already exists in your Qdrant cluster.")
+            return
+        else:
+            print(f"Found existing collection '{collection_name}' with QDRANT_FORCE_REINDEX=true.")
+            client.delete_collection(collection_name=collection_name)
 
     print(f"Initializing a brand-new storage collection: '{collection_name}'...")
-    # Call get_fastembed_vector_params() with no arguments; it uses the active model set above automatically
+
+    # Fully closed structural execution for collection provisioning
     client.create_collection(
         collection_name=collection_name,
         vectors_config=client.get_fastembed_vector_params()
@@ -81,7 +87,7 @@ def run_database_ingestion(processed_csv_path: str, collection_name: str = "medi
         print(f"Progress Matrix: [{current_uploaded}/{total_records}] data points successfully indexed.")
 
     print("\n" + "="*50)
-    print("🎉 DATABASE INGESTION MODULE COMPLETED SUCCESSFULLY!")
+    print("DATABASE INGESTION MODULE COMPLETED SUCCESSFULLY!")
     print(f"• Target Cluster:     {qdrant_url}")
     print(f"• Active Collection:  {collection_name}")
     print(f"• Uploaded Passways:  {total_records} clean semantic points mapped.")

@@ -12,15 +12,11 @@ def clean_text_formatting(text: str) -> str:
     if not isinstance(text, str):
         return ""
 
-    # 1. Convert hidden HTML entities and common web artifacts
     text = text.replace(r"\xa0", " ").replace("\xa0", " ")
     text = text.replace(r"\xad", "").replace("\xad", "")
     text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
 
-    # 2. Strip any residual structural HTML/XML tags
     text = re.sub(r"<[^>]+>", "", text)
-
-    # 3. Compact consecutive whitespace characters down to single spaces/newlines
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n+", "\n", text)
 
@@ -28,10 +24,10 @@ def clean_text_formatting(text: str) -> str:
 
 def generate_deterministic_id(text_content: str) -> str:
     """
-    Generates a permanent 32-character MD5 cryptographic hash from the chunk text.
-    Ensures safe database re-runs (idempotency) without introducing duplicates.
+    Generates a permanent 64-character SHA-256 cryptographic hash from chunk text.
+    Ensures secure, collision-free database re-runs (idempotency).
     """
-    return hashlib.md5(text_content.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text_content.encode("utf-8")).hexdigest()
 
 def run_preprocessing_pipeline(input_path: str, output_path: str):
     """
@@ -47,16 +43,16 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
     df = pd.read_csv(input_path)
     initial_row_count = len(df)
 
-    # Ensure critical columns are strictly string types and filled
     core_cols = ['topic', 'focus', 'qtype', 'question', 'answer', 'url']
     for col in core_cols:
         df[col] = df[col].fillna("Unknown").astype(str).str.strip()
 
-    # 2. Filter Edge Outliers (Prune low/high limits based on EDA percentiles)
-    df['word_count'] = df['answer'].apply(lambda x: len(x.split()))
+    # 2. Filter Edge Outliers
+    # Issue 9: word_count column is kept localized as an intermediate series calculation
+    word_counts = df['answer'].apply(lambda x: len(x.split()))
 
     # Lower bound: > 2 words | Upper bound: <= 1263 words (99th percentile)
-    df_filtered = df[(df['word_count'] > 2) & (df['word_count'] <= 1263)].copy()
+    df_filtered = df[(word_counts > 2) & (word_counts <= 1263)].copy()
     pruned_count = initial_row_count - len(df_filtered)
     print(f"📉 Outlier Pruning Active: Removed {pruned_count} boundary rows.")
 
@@ -66,7 +62,6 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
     df_filtered['question'] = df_filtered['question'].apply(clean_text_formatting)
 
     # 4. Initialize Paragraph-Safe Recursive Splitter
-    # 1600 characters (~400 words) matching your model's 512-token context window
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1600,
         chunk_overlap=200,
@@ -79,7 +74,6 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
 
     # 5. Execute Chunking Loop
     for _, row in df_filtered.iterrows():
-        # Split the clean answer text into paragraph fragments
         answer_chunks = text_splitter.split_text(row['answer'])
 
         for chunk in answer_chunks:
@@ -87,10 +81,9 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
             anchor_header = f"Topic: {row['topic']} | Focus: {row['focus']} | Question: {row['question']}\n"
             final_chunk_text = f"{anchor_header}[Context Block]: {chunk}"
 
-            # Create a permanent unique ID based entirely on the text content
+            # Create a permanent unique ID using the updated SHA-256 standard
             deterministic_id = generate_deterministic_id(final_chunk_text)
 
-            # Package text chunks with their production metadata tracking tags
             processed_chunks.append({
                 "chunk_id": deterministic_id,
                 "chunk_text": final_chunk_text,
@@ -101,10 +94,9 @@ def run_preprocessing_pipeline(input_path: str, output_path: str):
                 "url": row['url']
             })
 
-    # 6. Export Production Files
+    # 6. Export Production Files (word_count column does not leak here)
     df_production = pd.DataFrame(processed_chunks)
 
-    # Secure output directory structure
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     df_production.to_csv(output_path, index=False, encoding='utf-8')
 
