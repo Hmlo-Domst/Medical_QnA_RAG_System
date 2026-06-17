@@ -219,6 +219,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-reports/niddk_topics.json
-reports/Out_31.csv
+evaluation/reports/niddk_topics.json
+evaluation/reports/Out_31.csv
 qdrant_api_key.txt
