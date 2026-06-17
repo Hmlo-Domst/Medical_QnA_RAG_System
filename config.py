@@ -1,14 +1,14 @@
 # --- Model Configurations ---
 ROUTER_MODEL    = "llama-3.1-8b-instant"   # lightweight classification model
 GENERATOR_MODEL = "qwen/qwen3-32b"         # Clinical answer synthesis model
-
+JUDGE_LLM ="llama-3.3-70b-versatile"
 # --- Retrieval & Embedding ---
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 RERANKER_MODEL = "BAAI/bge-reranker-base"
 COLLECTION_NAME = "medical_qna"
 
 # --- Pipeline Limits ---
-RETRIEVAL_TOP_K  = 10
+RETRIEVAL_TOP_K  = 7
 RERANK_TOP_K     = 3
 MAX_QUERY_LENGTH = 512
 
