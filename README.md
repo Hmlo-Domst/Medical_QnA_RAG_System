@@ -50,15 +50,15 @@ _**More details of the dataset can be found [here](https://www.kaggle.com/datase
 # 3. System Architecture Diagrams
 
 ### Pipeline 1: Offline Data Preprocessing Flow
-![](docs/Data%20preprocessing.svg "Data preprocessing pipeline")
+![](docs/Data-preprocessing.svg "Data preprocessing pipeline")
 
 ### Pipeline 2: Remote Database Ingestion Flow
 
-![](docs/Data%20ingestion.svg "Data ingestion")
+![](docs/Data-ingestion.svg "Data ingestion")
 
 ### Pipeline 3: Query flow
 
-![](docs/Query%20pipeline.svg "Query flow")
+![](docs/Query-flow.svg "Query flow")
 
 # 4. Setup & installation guide
 
