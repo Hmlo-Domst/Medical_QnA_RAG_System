@@ -50,7 +50,7 @@ _**More details of the dataset can be found [here](https://www.kaggle.com/datase
 # 3. System Architecture Diagrams
 
 ### Pipeline 1: Offline Data Preprocessing Flow
-![](docs/Data preprocessing.svg "Data preprocessing pipeline")
+![](docs/Data%20preprocessing.svg "Data preprocessing pipeline")
 
 ### Pipeline 2: Remote Database Ingestion Flow
 
@@ -94,6 +94,8 @@ Refer below websites to create API keys:
 - [Qdrant guide](https://qdrant.tech/documentation/cloud-quickstart/)
 
 # Code execution steps
+
+Set the model configurations, system prompts, etc in the config.py file
 
 1. Run the preprocessing file
 ```bash
