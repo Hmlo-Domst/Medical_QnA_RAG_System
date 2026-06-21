@@ -136,10 +136,10 @@ class MedicalRagOrchestrator:
                 yield token, None
 
             # Step 8: Pass 2 — Extract structured citations
-            raw_json_payload  = self.generator.extract_citations(context_str, full_text_response)
-            validated_claims  = validate_source_urls(raw_json_payload.get("explanation", []), valid_urls)
+            raw_json_payload = self.generator.extract_citations(context_str, full_text_response)
+            validated_claims = validate_source_urls(raw_json_payload.get("explanation", []), valid_urls)
             raw_json_payload["explanation"] = validated_claims
-
+            
             # Issue 2 Hook Alignment: Package contexts array for automated generators
             raw_json_payload["contexts"] = context_chunks
 
