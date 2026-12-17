@@ -3,83 +3,68 @@ import logging
 
 logger = logging.getLogger("MedicalRAG.Utils")
 
+INVALID_SOURCE_SENTINELS = {"", "unknown_source", "unverified_citation"}
+
 
 def hard_truncate(raw_query: str, max_chars: int) -> str:
-    """
-    Backend defense: hard character-level block to prevent API token draining.
-    Returns cleanly truncated string without any suffix to avoid polluting the router prompt.
-    """
-    if not raw_query:
+    """Hard character-level cap without suffix pollution."""
+    if not raw_query or max_chars <= 0:
         return ""
     if len(raw_query) > max_chars:
         logger.warning(f"Query hard-truncated from {len(raw_query)} to {max_chars} characters.")
         return raw_query[:max_chars].strip()
-    return raw_query
+    return raw_query.strip()
 
 
 def parse_json_safe(raw_string: str, fallback_dict: dict) -> dict:
-    """
-    Safely parses a JSON string into a dictionary.
+    """Safely parses a JSON object from LLM output, handling fences and extra text."""
+    if not raw_string or not isinstance(raw_string, str):
+        logger.warning("[parse_json_safe] Empty or non-string input. Returning fallback.")
+        return fallback_dict.copy()
 
-    Handles two failure modes defensively:
-    1. Markdown fence wrappers (```json ... ```) — some LLM endpoints wrap JSON
-       in fences even when JSON mode is enforced. Stripped before parsing.
-    2. Malformed or truncated JSON from network drops or partial model outputs.
-       Falls back to `fallback_dict` on any parse failure without raising.
-    """
-    if not raw_string:
-        logger.warning("[parse_json_safe] Received empty string. Returning fallback.")
-        return fallback_dict
-
-    raw_string = raw_string.strip()
-
-    # Strip markdown code fences if present
-    for fence in ("```json", "```"):
-        if raw_string.startswith(fence):
-            raw_string = raw_string[len(fence):]
-            break
-    raw_string = raw_string.rstrip("`").strip()
+    cleaned = raw_string.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
 
     try:
-        return json.loads(raw_string)
-    except json.JSONDecodeError as exc:
-        logger.warning(
-            f"[parse_json_safe] JSONDecodeError: {exc}. "
-            f"Raw snippet (first 150 chars): {raw_string[:150]!r}"
-        )
-        return fallback_dict
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else fallback_dict.copy()
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+                return parsed if isinstance(parsed, dict) else fallback_dict.copy()
+            except json.JSONDecodeError as exc:
+                logger.warning(f"[parse_json_safe] Fallback JSONDecodeError: {exc}")
+        logger.warning(f"[parse_json_safe] Unparseable output snippet: {cleaned[:150]!r}")
+        return fallback_dict.copy()
 
 
 def validate_source_urls(claims: list, valid_urls: set) -> list:
-    """
-    Validates each claim's source_url against the set of URLs actually retrieved
-    from the vector database in this request cycle.
+    """Verifies claim source_url values against retrieved URLs; flags mismatches."""
+    if not isinstance(claims, list):
+        return []
 
-    Verification logic:
-    - URL exists in valid_urls  -> kept as-is (verified source)
-    - URL NOT in valid_urls     -> replaced with "unverified_citation" (hallucination blocked)
-    - Claim has no source_url   -> skipped entirely
-    - Claim is not a dict       -> skipped (malformed LLM output guard)
-
-    Uses an explicit loop for readability and safe per-item error handling.
-    """
+    allowed_urls = {u for u in valid_urls if isinstance(u, str) and u.strip() and u.strip() not in INVALID_SOURCE_SENTINELS}
     validated = []
 
     for claim in claims:
-        # Guard: skip non-dict entries (malformed LLM output)
         if not isinstance(claim, dict):
             logger.warning(f"[validate_source_urls] Skipping non-dict claim: {claim!r}")
             continue
 
-        url = claim.get("source_url", "")
-
-        # Skip claims with no source URL
+        url = str(claim.get("source_url", "")).strip()
         if not url:
             continue
 
-        # Mark as unverified if URL was not in this retrieval cycle's result set
-        resolved_url = url if url in valid_urls else "unverified_citation"
-
+        resolved_url = url if url in allowed_urls else "unverified_citation"
         validated.append({**claim, "source_url": resolved_url})
 
     return validated

@@ -1,97 +1,115 @@
-import os
-import time
 import logging
-import pandas as pd
+import time
 from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+import config
+from src.generator import strip_think_blocks
 from src.orchestrator import MedicalRagOrchestrator
 
-# Configure Logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("DataGenerator")
 
-def generate_evaluation_dataset(source_csv_path: str, output_csv_path: str, sample_size: int = 5, seed: int = None):
-    """
-    Simulates user queries against the Medical RAG pipeline and logs the results.
-    """
-    logger.info(f"Loading master questions from: {source_csv_path}")
 
-    if not os.path.exists(source_csv_path):
-        logger.error(f"Source file not found: {source_csv_path}. Please check your path.")
+def _run_single_query(orchestrator: MedicalRagOrchestrator, raw_question: str, session_id: str):
+    actual_answer = ""
+    captured_contexts = []
+
+    for text_chunk, meta_dict in orchestrator.handle_query_stream(raw_question, session_id):
+        if text_chunk:
+            actual_answer += text_chunk
+        if meta_dict and "contexts" in meta_dict:
+            captured_contexts = meta_dict["contexts"]
+
+    if not captured_contexts:
+        context_str, _ = orchestrator.retriever.search_and_rerank(raw_question)
+        captured_contexts = [c.strip() for c in context_str.split("\n---\n") if c.strip()]
+
+    return strip_think_blocks(actual_answer), captured_contexts
+
+
+def generate_evaluation_dataset(
+        source_csv_path: str,
+        output_csv_path: str,
+        sample_size: int = 5,
+        seed: int | None = None,
+        sleep_seconds: float = 5.0,
+        max_retries: int = 2,
+):
+    """Samples questions, runs the RAG pipeline, and writes an evaluation dataset CSV."""
+    src_path = Path(source_csv_path).resolve()
+    logger.info(f"Loading master questions from: {src_path}")
+
+    if not src_path.exists():
+        logger.error(f"Source file not found: {src_path}.")
         return
 
-    # Load your raw dataset
-    df = pd.read_csv(source_csv_path)
+    df = pd.read_csv(src_path)
+    if df.empty:
+        logger.warning("Source dataset is empty.")
+        return
 
-    # Dynamic or reproducible sampling based on seed configuration
     sample_df = df.sample(n=min(sample_size, len(df)), random_state=seed).copy()
-    logger.info(f"Sampled {len(sample_df)} questions for generation (Random Seed: {seed}).")
+    logger.info(f"Sampled {len(sample_df)} questions (seed={seed}).")
 
-    # Initialize your RAG Pipeline
     orchestrator = MedicalRagOrchestrator()
     eval_records = []
+    session_id = f"eval_gen_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
-    # Create a unique session ID for the pipeline run
-    session_id = f"eval_gen_{datetime.now().strftime('%H%M%S')}"
+    for idx, (_, row) in enumerate(sample_df.iterrows(), start=1):
+        raw_question = str(row.get("question", row.get("user_input", ""))).strip()
+        expected_reference = str(
+            row.get("answer", row.get("reference", row.get("chunk_text", "")))
+        ).strip()
 
-    logger.info("Starting live pipeline data generation...")
-
-    for idx, row in sample_df.iterrows():
-        raw_question = str(row.get('question', row.get('user_input', ''))).strip()
-        expected_context = str(row.get('chunk_text', row.get('answer', row.get('reference', '')))).strip()
-
-        logger.info(f"Processing Query [{len(eval_records) + 1}/{len(sample_df)}]")
-
-        actual_answer = ""
-        captured_contexts = []
-
-        try:
-            # 1. Stream the answer and capture telemetry metadata inline
-            for text_chunk, meta_dict in orchestrator.handle_query_stream(raw_question, session_id):
-                if text_chunk:
-                    actual_answer += text_chunk
-
-                # Intercept context chunks if exposed by the orchestrator metadata
-                if meta_dict and "contexts" in meta_dict:
-                    captured_contexts = meta_dict["contexts"]
-
-            # 2. Fallback Hook: Only hit the database again if the orchestrator didn't yield context chunks
-            if not captured_contexts:
-                context_str, _ = orchestrator.retriever.search_and_rerank(raw_question)
-                captured_contexts = [chunk.strip() for chunk in context_str.split("\n---\n") if chunk.strip()]
-
-            # 3. Compile the unified evaluation record
-            eval_records.append({
-                "user_input": raw_question,
-                "retrieved_contexts": captured_contexts if captured_contexts else ["No context found"],
-                "response": actual_answer.strip(),
-                "reference": expected_context
-            })
-
-        except Exception as e:
-            logger.error(f"Pipeline crashed on query '{raw_question}': {str(e)}")
+        if not raw_question:
             continue
 
-        # Steady pacing interval between pipeline generations to respect downstream API thresholds
-        time.sleep(5)
+        logger.info(f"Processing Query [{idx}/{len(sample_df)}]: '{raw_question[:60]}'")
 
-    # Save the generated dataset
-    os.makedirs(os.path.dirname(output_csv_path), exist_ok=True)
+        succeeded = False
+        for attempt in range(1, max_retries + 2):
+            try:
+                clean_answer, captured_contexts = _run_single_query(
+                    orchestrator, raw_question, session_id
+                )
+                eval_records.append({
+                    "user_input": raw_question,
+                    "retrieved_contexts": captured_contexts if captured_contexts else ["No context found"],
+                    "response": clean_answer,
+                    "reference": expected_reference,
+                })
+                succeeded = True
+                break
+            except Exception as exc:
+                if attempt <= max_retries:
+                    backoff = sleep_seconds * (2 ** (attempt - 1))
+                    logger.warning(
+                        f"Attempt {attempt} failed on '{raw_question[:50]}' ({exc}); "
+                        f"retrying in {backoff:.1f}s..."
+                    )
+                    time.sleep(backoff)
+                else:
+                    logger.error(f"Pipeline failed on query '{raw_question}': {exc}")
+
+        if succeeded and sleep_seconds > 0:
+            time.sleep(sleep_seconds)
+
+    out_path = Path(output_csv_path).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     generated_df = pd.DataFrame(eval_records)
-    generated_df.to_csv(output_csv_path, index=False)
+    generated_df.to_csv(out_path, index=False)
 
     logger.info("=== GENERATION COMPLETE ===")
-    logger.info(f"Successfully generated {len(generated_df)} records.")
-    logger.info(f"File saved ready for evaluation: {output_csv_path}")
+    logger.info(f"Successfully generated {len(generated_df)} records -> {out_path}")
+
 
 if __name__ == "__main__":
-    SOURCE_DATA = "../data/chunked_medical_qna.csv"
-    OUTPUT_FILE = "dataset/generated_eval_dataset.csv"
-
-    # Set SAMPLES_TO_GENERATE to 5 for quick testing, scale up as needed.
-    # Leave seed=None for true randomized sampling across runs.
     generate_evaluation_dataset(
-        source_csv_path=SOURCE_DATA,
-        output_csv_path=OUTPUT_FILE,
+        source_csv_path=str(config.DATA_DIR / "chunked_medical_qna.csv"),
+        output_csv_path=str(config.EVAL_DIR / "dataset" / "generated_eval_dataset.csv"),
         sample_size=20,
-        seed=None
+        seed=None,
     )
